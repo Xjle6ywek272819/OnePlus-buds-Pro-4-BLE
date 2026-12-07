@@ -45,6 +45,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
+import android.widget.RadioGroup;
+import android.widget.RadioButton;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
@@ -118,7 +120,8 @@ public final class ManagerActivity extends Activity {
         final List<TextView> metricValues = new ArrayList<>();
         List<String> earKeys = new ArrayList<>();
         final List<EarRow> earRows = new ArrayList<>();
-        Switch route;
+        RadioGroup route;
+        final RadioButton[] routeButtons = new RadioButton[3];
         Switch game;
         TextView gameDescription;
         Switch leOnly;
@@ -179,6 +182,7 @@ public final class ManagerActivity extends Activity {
     private Scheme poppedScheme;
 
     private SharedPreferences routePreferences;
+    private String routingMode = RouteSettings.ROUTING_CLASSIC;
     private boolean routeEnabled = RouteSettings.DEFAULT_ROUTE_ENABLED;
     private boolean gameEnabled;
     private boolean leOnlyEnabled;
@@ -698,12 +702,32 @@ public final class ManagerActivity extends Activity {
         addHeading(content, R.string.audio_controls);
         LinearLayout settings = listGroup(content);
         LinearLayout routeItem = listItem(settings);
-        views.route = addSwitch(routeItem, R.id.route_switch, R.string.enable_route);
-        addDescription(routeItem, R.string.summary_route);
+        routeItem.addView(label(R.string.routing_mode_title, 16, colors.text(), true));
+        views.route = new RadioGroup(this);
+        views.route.setId(R.id.route_switch);
+        views.route.setOrientation(RadioGroup.VERTICAL);
+        int[] routeLabels = {R.string.routing_classic, R.string.routing_auto, R.string.routing_always};
+        String[] routeModes = {RouteSettings.ROUTING_CLASSIC, RouteSettings.ROUTING_AUTO, RouteSettings.ROUTING_ALWAYS};
+        for (int i = 0; i < routeLabels.length; i++) {
+            RadioButton radio = new RadioButton(this);
+            radio.setId(View.generateViewId());
+            radio.setText(routeLabels[i]);
+            radio.setTextColor(colors.text());
+            radio.setButtonTintList(ColorStateList.valueOf(colors.primary()));
+            radio.setMinHeight(dp(44));
+            views.route.addView(radio, new RadioGroup.LayoutParams(MATCH, WRAP));
+            views.routeButtons[i] = radio;
+        }
+        routeItem.addView(views.route, new LinearLayout.LayoutParams(MATCH, WRAP));
+        addDescription(routeItem, R.string.routing_mode_summary);
+        views.route.setOnCheckedChangeListener((group, checkedId) -> {
+            for (int i = 0; i < views.routeButtons.length; i++) {
+                if (views.routeButtons[i].getId() == checkedId) saveRouteMode(routeModes[i]);
+            }
+        });
         LinearLayout gameItem = listItem(settings);
         views.game = addSwitch(gameItem, R.id.game_switch, R.string.enable_game);
         views.gameDescription = addDescription(gameItem, R.string.summary_game);
-        views.route.setOnCheckedChangeListener((button, checked) -> saveRoute(RouteSettings.ROUTE_ENABLED, checked));
         views.game.setOnCheckedChangeListener((button, checked) -> saveRoute(RouteSettings.GAME_VND, checked));
         LinearLayout leOnlyItem = listItem(settings);
         views.leOnly = addSwitch(leOnlyItem, R.id.le_only_switch, R.string.enable_le_only);
@@ -1088,7 +1112,7 @@ public final class ManagerActivity extends Activity {
             version = getString(R.string.value_missing);
         }
         return new Diagnostics.Environment(version, lsposed.state(), lsposed.pid(), routeEnabled, gameEnabled,
-                sceneLock);
+                sceneLock, routingMode);
     }
 
     private LsposedStatus lsposedStatus() {
@@ -1442,7 +1466,8 @@ public final class ManagerActivity extends Activity {
             try {
                 if (service.getScope().contains(RouteSettings.BLUETOOTH_PACKAGE)) {
                     SharedPreferences remote = service.getRemotePreferences(RouteSettings.FILE);
-                    routeEnabled = remote.getBoolean(RouteSettings.ROUTE_ENABLED, RouteSettings.DEFAULT_ROUTE_ENABLED);
+                    routingMode = RouteSettings.routingMode(remote);
+                    routeEnabled = !RouteSettings.ROUTING_CLASSIC.equals(routingMode);
                     gameEnabled = remote.getBoolean(RouteSettings.GAME_VND, false);
                     leOnlyEnabled = remote.getBoolean(RouteSettings.LE_ONLY_THIRD_PARTY, false);
                     sceneLock = remote.getString(RouteSettings.SCENE_LOCK, RouteSettings.SCENE_FOLLOW);
@@ -1456,6 +1481,25 @@ public final class ManagerActivity extends Activity {
         renderRoute(false);
         renderEnhance(false);
         renderModule();
+    }
+
+    private void saveRouteMode(String mode) {
+        if (renderingSwitches || routePreferences == null || mode.equals(routingMode)) return;
+        try {
+            boolean enabled = !RouteSettings.ROUTING_CLASSIC.equals(mode);
+            if (routePreferences.edit().putString(RouteSettings.ROUTING_MODE, mode)
+                    .putBoolean(RouteSettings.ROUTE_ENABLED, enabled).commit()) {
+                routingMode = mode;
+                routeEnabled = enabled;
+                renderRoute(true);
+                showSnackbar(R.string.saved_reconnect);
+                return;
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not save transport mode", error);
+        }
+        renderRoute(false);
+        showSnackbar(R.string.save_error);
     }
 
     private void saveRoute(String key, boolean checked) {
@@ -1489,19 +1533,24 @@ public final class ManagerActivity extends Activity {
         boolean ready = routePreferences != null;
         renderingSwitches = true;
         audio.route.setEnabled(ready);
-        audio.route.setChecked(ready && routeEnabled);
-        audio.game.setEnabled(ready && routeEnabled);
-        audio.game.setChecked(ready && routeEnabled && gameEnabled);
+        for (RadioButton button : audio.routeButtons) button.setEnabled(ready);
+        int selected = RouteSettings.ROUTING_AUTO.equals(routingMode) ? 1
+                : RouteSettings.ROUTING_ALWAYS.equals(routingMode) ? 2 : 0;
+        if (ready) audio.route.check(audio.routeButtons[selected].getId());
+        else audio.route.clearCheck();
+        boolean always = RouteSettings.ROUTING_ALWAYS.equals(routingMode);
+        audio.game.setEnabled(ready && always);
+        audio.game.setChecked(ready && always && gameEnabled);
         audio.leOnly.setEnabled(ready);
         audio.leOnly.setChecked(ready && leOnlyEnabled);
         if (!animate || !Motion.enabled()) {
-            audio.route.jumpDrawablesToCurrentState();
+            for (RadioButton button : audio.routeButtons) button.jumpDrawablesToCurrentState();
             audio.game.jumpDrawablesToCurrentState();
             audio.leOnly.jumpDrawablesToCurrentState();
         }
         renderingSwitches = false;
         int description = R.string.summary_game;
-        if (ready && !routeEnabled) {
+        if (ready && !always) {
             description = gameEnabled ? R.string.summary_game_remembered : R.string.summary_game_blocked;
         }
         swapText(audio.gameDescription, getString(description), animate);

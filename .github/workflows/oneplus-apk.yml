@@ -47,10 +47,10 @@ jobs:
         run: |
           sh lsposed/build.sh
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose dist/encore.apk
-          cp dist/encore.apk dist/Encore-OnePlus-0.8.1-op2.apk
-          sha256sum dist/Encore-OnePlus-0.8.1-op2.apk
+          cp dist/encore.apk dist/Encore-OnePlus-0.8.1-op3.apk
+          sha256sum dist/Encore-OnePlus-0.8.1-op3.apk
       - uses: actions/upload-artifact@v6
         with:
           name: Encore-OnePlus-test
-          path: dist/Encore-OnePlus-0.8.1-op2.apk
+          path: dist/Encore-OnePlus-0.8.1-op3.apk
           if-no-files-found: error

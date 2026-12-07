@@ -43,7 +43,7 @@ final class Diagnostics {
 
     /** State only the app process can see: firmware, LSPosed service and saved settings. */
     record Environment(String appVersion, Lsposed lsposed, int pid, boolean routeEnabled, boolean gameVnd,
-            String sceneLock) {}
+            String sceneLock, String routingMode) {}
 
     /** binaries holds firmware files copied as is; they are empty outside debug exports. */
     record Result(List<Check> checks, Map<String, String> files, Map<String, byte[]> binaries, String time,
@@ -166,8 +166,11 @@ final class Diagnostics {
         Requirements requirements = live == null ? Requirements.UNKNOWN : live.requirements();
         checks.addAll(Prerequisites.evaluate(context, requirements));
         boolean x4 = live != null && live.device() != null && live.device().contains("OnePlus Buds Pro 4");
-        checks.add(x4Check(x4 ? live : null));
-        checks.add(routeCheck(environment, encore, x4 && live.route() == Route.A2DP));
+        boolean expectLe = RouteSettings.ROUTING_ALWAYS.equals(environment.routingMode())
+                || (RouteSettings.ROUTING_AUTO.equals(environment.routingMode())
+                    && encore.stream().anyMatch(line -> line.startsWith("  Encore: enabled=true,")));
+        checks.add(x4Check(x4 ? live : null, expectLe));
+        checks.add(routeCheck(environment, encore, x4 && live.route() == Route.A2DP, expectLe));
 
         boolean systemGame = "1".equals(settings.get("debug_gamemode_value"))
                 || "true".equals(props.get("persist.bluetooth.real.gamemode"));
@@ -248,7 +251,7 @@ final class Diagnostics {
                 .append("Firmware: ").append(Build.DISPLAY).append('\n')
                 .append("LSPosed: ").append(environment.lsposed()).append(" pid=").append(environment.pid()).append('\n')
                 .append("Settings: route=").append(environment.routeEnabled()).append(" gameVnd=")
-                .append(environment.gameVnd()).append(" sceneLock=").append(environment.sceneLock()).append('\n')
+                .append(environment.gameVnd()).append(" mode=").append(environment.routingMode()).append(" sceneLock=").append(environment.sceneLock()).append('\n')
                 .append("Live: ").append(live.summary()).append("\n\n");
         for (Check check : result.checks()) {
             text.append('[').append(check.level()).append("] ").append(check.title()).append(": ")
@@ -353,7 +356,7 @@ final class Diagnostics {
         return values;
     }
 
-    private Check x4Check(Snapshot snapshot) {
+    private Check x4Check(Snapshot snapshot, boolean expectLe) {
         if (snapshot == null) {
             return check(Group.CONNECTION, Level.INFO, R.string.diag_x4, R.string.diag_x4_none);
         }
@@ -364,11 +367,11 @@ final class Diagnostics {
                     string(R.string.diag_x4_le, scenario, playing));
         }
         String codec = snapshot.codec() != null ? snapshot.codec() : string(R.string.value_missing);
-        return new Check(Group.CONNECTION, Level.WARN, string(R.string.diag_x4),
+        return new Check(Group.CONNECTION, expectLe ? Level.WARN : Level.OK, string(R.string.diag_x4),
                 string(R.string.diag_x4_a2dp, codec, playing));
     }
 
-    private Check routeCheck(Environment environment, List<String> encore, boolean x4OnClassic) {
+    private Check routeCheck(Environment environment, List<String> encore, boolean x4OnClassic, boolean expectLe) {
         if (!environment.routeEnabled()) {
             return check(Group.CONNECTION, Level.INFO, R.string.diag_route, R.string.diag_route_off);
         }
@@ -377,7 +380,7 @@ final class Diagnostics {
                 Matcher match = DECISION.matcher(line);
                 if (match.find()) {
                     boolean failed = !"null".equals(match.group(2).trim());
-                    if (!failed && x4OnClassic) {
+                    if (!failed && x4OnClassic && expectLe) {
                         return check(Group.CONNECTION, Level.WARN, R.string.diag_route, R.string.diag_route_stale);
                     }
                     return new Check(Group.CONNECTION, failed ? Level.WARN : Level.INFO, string(R.string.diag_route),

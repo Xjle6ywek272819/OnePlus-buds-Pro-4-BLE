@@ -241,4 +241,9 @@
     <string name="palette_sakura">樱花粉</string>
     <string name="palette_graphite">石墨灰</string>
     <string name="version_label">Encore %1$s · LSPosed API 102</string>
+    <string name="routing_mode_title">音频路由模式</string>
+    <string name="routing_classic">经典蓝牙</string>
+    <string name="routing_auto">自动切换（实验性）</string>
+    <string name="routing_always">始终使用 LE Audio</string>
+    <string name="routing_mode_summary">经典模式使用系统路由。自动模式在检测到通话或游戏时请求 LE Audio，其他情况使用经典蓝牙。始终模式优先使用 LE Audio。更改后请重新连接。</string>
 </resources>

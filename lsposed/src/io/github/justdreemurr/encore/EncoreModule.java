@@ -5,6 +5,8 @@ import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.ContentObserver;
+import android.net.Uri;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
@@ -43,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class EncoreModule extends XposedModule {
     private static final String TAG = "Encore";
-    private static final String VERSION = "0.8.1-op2";
+    private static final String VERSION = "0.8.1-op3";
     private static final int EVENT_LIMIT = RouteSettings.DEBUG_BUILD ? 400 : 80;
     private static final long FALLBACK_WINDOW_MS = 10000;
     private static final String BLUETOOTH_PACKAGE = RouteSettings.BLUETOOTH_PACKAGE;
@@ -427,7 +429,13 @@ public final class EncoreModule extends XposedModule {
         private final ThreadLocal<Boolean> whitelistAppsChanged = new ThreadLocal<>();
         private volatile boolean whitelistHooksInstalled;
         private volatile String whitelistDecision = "Waiting for dual-mode check";
-        private Object modeWatchAdm;
+        private volatile Object modeWatchAdm;
+        private Context automaticObserverContext;
+        private ContentObserver automaticGameObserver;
+        private volatile int automaticAudioMode = AudioManager.MODE_NORMAL;
+        private volatile boolean automaticGame;
+        private long automaticLastRequest;
+        private long automaticLastReturn;
         private AudioManager modeWatchAudio;
         private AudioManager.OnModeChangedListener modeWatch;
         private final AtomicReference<DeferredHfp> deferredHfp = new AtomicReference<>();
@@ -554,7 +562,8 @@ public final class EncoreModule extends XposedModule {
         }
 
         String diagnostics() {
-            return "enabled=" + routingEnabled() + ", scheduled=" + scheduled.get() + ", executed=" + executed.get()
+            return "enabled=" + routingEnabled() + ", mode=" + RouteSettings.routingMode(routeSettings)
+                     + ", autoAudioMode=" + automaticAudioMode + ", autoGame=" + automaticGame + ", scheduled=" + scheduled.get() + ", executed=" + executed.get()
                     + ", decision=" + lastDecision + ", failure=" + lastFailure
                     + "\n  Encore request: " + lastRequest
                     + "\n  Encore removal: " + lastRemoval
@@ -593,7 +602,7 @@ public final class EncoreModule extends XposedModule {
                         .append(" feature=").append(bindings.featureEnabled.getBoolean(dual))
                         .append(" powerSave=").append(bindings.powerSave.getBoolean(dual))
                         .append(" lowLatency=").append(lowLatency)
-                        .append(" whitelistBypass=").append(whitelistHooksInstalled && routingEnabled());
+                        .append(" whitelistBypass=").append(whitelistHooksInstalled && routingConfigured());
                 BluetoothDevice x4 = null;
                 for (Object item : (Set<?>) bondedDevices.invoke(adapterService)) {
                     if (item instanceof BluetoothDevice device && TARGET_NAME.equals(device.getName())
@@ -667,13 +676,28 @@ public final class EncoreModule extends XposedModule {
             }
         }
 
+        private boolean automaticMode() {
+            return RouteSettings.ROUTING_AUTO.equals(RouteSettings.routingMode(routeSettings));
+        }
+
+        private boolean routingConfigured() {
+            return !RouteSettings.ROUTING_CLASSIC.equals(RouteSettings.routingMode(routeSettings));
+        }
+
+        private static boolean conversationMode(int mode) {
+            return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION;
+        }
+
         private boolean routingEnabled() {
-            return routeSettings == null
-                    || routeSettings.getBoolean(RouteSettings.ROUTE_ENABLED, RouteSettings.DEFAULT_ROUTE_ENABLED);
+            String mode = RouteSettings.routingMode(routeSettings);
+            return RouteSettings.ROUTING_ALWAYS.equals(mode) || (RouteSettings.ROUTING_AUTO.equals(mode)
+                    && (conversationMode(automaticAudioMode) || automaticAudioMode == AudioManager.MODE_RINGTONE
+                        || automaticGame));
         }
 
         private boolean gameVndEnabled() {
-            return routingEnabled() && routeSettings != null && routeSettings.getBoolean(RouteSettings.GAME_VND, false);
+            return RouteSettings.ROUTING_ALWAYS.equals(RouteSettings.routingMode(routeSettings))
+                    && routeSettings.getBoolean(RouteSettings.GAME_VND, false);
         }
 
         private boolean sceneLockedToGame() {
@@ -684,6 +708,8 @@ public final class EncoreModule extends XposedModule {
         /** Records the system's own game state and returns the value the LE Audio stack should receive. */
         synchronized boolean inGameFor(boolean requested) {
             systemInGame = requested;
+            Object adm = modeWatchAdm;
+            if (automaticMode() && adm != null) schedule(adm);
             appliedInGame = requested || (sceneLockedToGame() && x4LeActive);
             describeScene();
             return appliedInGame;
@@ -976,7 +1002,7 @@ public final class EncoreModule extends XposedModule {
                         "disconnect", BluetoothDevice.class);
                 install(needed, chain -> {
                     BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
-                    if (device == null || !routingEnabled() || !TARGET_NAME.equals(device.getName())) {
+                    if (device == null || !routingConfigured() || !TARGET_NAME.equals(device.getName())) {
                         return chain.proceed();
                     }
                     checkingX4DualConnection.set(true);
@@ -995,7 +1021,7 @@ public final class EncoreModule extends XposedModule {
                     return result;
                 });
                 install(appsChanged, chain -> {
-                    if (!routingEnabled()) {
+                    if (!routingConfigured()) {
                         return chain.proceed();
                     }
                     whitelistAppsChanged.set(true);
@@ -1363,7 +1389,8 @@ public final class EncoreModule extends XposedModule {
                 Handler.createAsync(Looper.getMainLooper()).post(this::applySceneLock);
                 return;
             }
-            if (RouteSettings.ROUTE_ENABLED.equals(key) || RouteSettings.GAME_VND.equals(key)) {
+            if (RouteSettings.ROUTING_MODE.equals(key) || RouteSettings.ROUTE_ENABLED.equals(key)
+                    || RouteSettings.GAME_VND.equals(key)) {
                 Handler.createAsync(Looper.getMainLooper()).post(() -> {
                     if (!gameVndEnabled()) {
                         clearGameVnd();
@@ -1379,6 +1406,18 @@ public final class EncoreModule extends XposedModule {
                         DeferredHfp held = deferredHfp.get();
                         if (held != null) {
                             Handler.createAsync(held.handler().getLooper()).post(() -> finishCallHfpWait(held));
+                        }
+                    }
+                    Object adm = modeWatchAdm;
+                    if (adm != null && automaticMode()) {
+                        try {
+                            Handler current = (Handler) handler.get(adm);
+                            if (current != null) current.post(() -> {
+                                refreshAutomaticGame(adm);
+                                schedule(adm);
+                            });
+                        } catch (ReflectiveOperationException | RuntimeException error) {
+                            report(Log.WARN, "Could not apply automatic routing setting", error);
                         }
                     }
                 });
@@ -1778,11 +1817,50 @@ public final class EncoreModule extends XposedModule {
                         // The previous listener belonged to a stopped manager; nothing else to release.
                     }
                 }
+                automaticAudioMode = audio.getMode();
+                if (automaticObserverContext != null && automaticGameObserver != null) {
+                    automaticObserverContext.getContentResolver().unregisterContentObserver(automaticGameObserver);
+                }
+                Context context = (Context) adapter.get(adm);
+                automaticObserverContext = context;
+                automaticGameObserver = new ContentObserver(currentHandler) {
+                    @Override public void onChange(boolean selfChange, Uri uri) {
+                        refreshAutomaticGame(adm);
+                        if (automaticMode()) {
+                            schedule(adm);
+                            currentHandler.postDelayed(() -> {
+                                refreshAutomaticGame(adm);
+                                schedule(adm);
+                            }, CALL_END_SETTLE_MS);
+                        }
+                    }
+                };
+                if (context != null) {
+                    context.getContentResolver().registerContentObserver(
+                            Settings.Global.getUriFor("debug_gamemode_value"), false, automaticGameObserver);
+                }
+                refreshAutomaticGame(adm);
                 AudioManager.OnModeChangedListener listener = mode -> {
-                    if (mode != AudioManager.MODE_NORMAL || !routingEnabled()) {
+                    automaticAudioMode = mode;
+                    if (automaticMode()) {
+                        automaticLastRequest = 0;
+                        automaticLastReturn = 0;
+                        lastRequestedGroup = INVALID_GROUP;
+                        refreshAutomaticGame(adm);
+                        if (mode == AudioManager.MODE_NORMAL) {
+                            synchronized (queueLock) {
+                                if (deferredHfp.get() == null) hfpHeldOnce = null;
+                            }
+                            currentHandler.postDelayed(() -> schedule(adm), CALL_END_SETTLE_MS);
+                        } else {
+                            // Try before SCO is established; never forcibly tear down an active SCO call.
+                            reevaluate(adm, currentHandler);
+                            currentHandler.postDelayed(() -> schedule(adm), CALL_ROUTE_RETRY_MS);
+                        }
                         return;
                     }
-                    report(Log.INFO, "Audio mode returned to normal; rechecking X4 route");
+                    if (mode != AudioManager.MODE_NORMAL || !routingEnabled()) return;
+                    report(Log.INFO, "Audio mode returned to normal; rechecking Buds Pro 4 route");
                     currentHandler.postDelayed(() -> schedule(adm), CALL_END_SETTLE_MS);
                 };
                 audio.addOnModeChangedListener(currentHandler::post, listener);
@@ -1794,8 +1872,22 @@ public final class EncoreModule extends XposedModule {
             }
         }
 
+        private void refreshAutomaticGame(Object adm) {
+            try {
+                Context context = (Context) adapter.get(adm);
+                boolean game = context != null && gameModeActive(context);
+                if (automaticGame != game) {
+                    automaticGame = game;
+                    automaticLastRequest = 0;
+                    automaticLastReturn = 0;
+                }
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                report(Log.WARN, "Could not read system game state", error);
+            }
+        }
+
         void schedule(Object adm) {
-            if (adm == null || !routingEnabled()) {
+            if (adm == null || (!routingEnabled() && !automaticMode())) {
                 return;
             }
             try {
@@ -1819,6 +1911,7 @@ public final class EncoreModule extends XposedModule {
                             }
                             queuedHandler = null;
                         }
+                        if (automaticMode()) refreshAutomaticGame(adm);
                         reevaluate(adm, currentHandler);
                     }, ROUTE_SETTLE_MS);
                     if (queued) {
@@ -1920,10 +2013,132 @@ public final class EncoreModule extends XposedModule {
             }
         }
 
+        /**
+         * Experimental transport policy. Android owns the actual call communication route.
+         * Do not change codec scenarios, global game properties, or disconnect SCO.
+         * Restrict all requests to the currently selected Buds Pro 4 group.
+         */
+        private void reevaluateAutomatic(Object adm, Handler currentHandler, Object adapterService,
+                Object a2dp, Object le, AudioManager audio) throws ReflectiveOperationException {
+            if (audio == null) return;
+            int mode = audio.getMode();
+            automaticAudioMode = mode;
+            if (mode == AudioManager.MODE_NORMAL) refreshAutomaticGame(adm);
+            boolean call = conversationMode(mode);
+            boolean ring = mode == AudioManager.MODE_RINGTONE;
+            boolean wantLe = call || ring || automaticGame;
+            BluetoothDevice classic = (BluetoothDevice) a2dpActive.invoke(a2dp);
+            BluetoothDevice activeLe = (BluetoothDevice) leActive.invoke(adm);
+            Object extension = admExtension.get(adm);
+            if (extension == null || vendorBindings(extension).wiredOutput.getBoolean(extension)
+                    || !((Set<?>) hearingAids.invoke(adm)).isEmpty() || flag(broadcasting, adm)) {
+                decision("Automatic: another output is active or route cannot be checked");
+                return;
+            }
+            if (!wantLe) {
+                if (mode != AudioManager.MODE_NORMAL) return;
+                if (!isX4(activeLe)) {
+                    decision("Automatic: classic audio for normal playback");
+                    return;
+                }
+                if (classic != null && !isX4(classic)) return;
+                BluetoothDevice br = (BluetoothDevice) findBrDevice.invoke(activeLe);
+                if (!isX4(br) && isX4(activeLe)
+                        && (int) a2dpConnectionState.invoke(a2dp, activeLe) == BluetoothProfile.STATE_CONNECTED) {
+                    br = activeLe;
+                }
+                if (!isX4(br) || (int) a2dpConnectionState.invoke(a2dp, br) != BluetoothProfile.STATE_CONNECTED) {
+                    decision("Automatic: waiting for the classic Buds Pro 4 connection");
+                    return;
+                }
+                long now = SystemClock.elapsedRealtime();
+                if (automaticLastReturn != 0 && now - automaticLastReturn < 3000) return;
+                automaticLastReturn = now;
+                pendingRoute.set(null);
+                hfpRetry.set(null);
+                lastRequestedGroup = INVALID_GROUP;
+                clearGameVnd();
+                boolean accepted = flag(restoreA2dp, adm, br, false);
+                decision("Automatic: requested classic audio, accepted=" + accepted);
+                if (accepted) {
+                    BluetoothDevice expectedClassic = br;
+                    BluetoothDevice expectedLe = activeLe;
+                    currentHandler.postDelayed(() -> {
+                        try {
+                            if (!automaticMode() || handler.get(adm) != currentHandler
+                                    || audio.getMode() != AudioManager.MODE_NORMAL) return;
+                            refreshAutomaticGame(adm);
+                            if (automaticGame) return;
+                            if (expectedClassic.equals(a2dpActive.invoke(a2dp))
+                                    && expectedLe.equals(leActive.invoke(adm))) {
+                                boolean removed = flag(setLeActive, adm, null, true);
+                                decision("Automatic: released LE route after classic activation, accepted=" + removed);
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                            report(Log.WARN, "Automatic classic route verification failed", error);
+                        }
+                    }, 600);
+                }
+                return;
+            }
+            if (isX4(activeLe)) {
+                decision("Automatic: Buds Pro 4 LE Audio active");
+                return;
+            }
+            if (activeLe != null) return;
+            if (call && deferredHfp.get() != null) {
+                routeCallToLe(adm, currentHandler, adapterService, le);
+                return;
+            }
+            if (!isX4(classic)) {
+                decision("Automatic: no active classic Buds Pro 4 route");
+                return;
+            }
+            if (call) {
+                AudioDeviceInfo communication = audio.getCommunicationDevice();
+                // Respect the selected output. Apps/Telecom may choose another device.
+                if (communication != null && communication.getType() != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        && communication.getType() != AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    decision("Automatic: call output is not Bluetooth; waiting for headset selection");
+                    return;
+                }
+                if (communication != null && !classic.getAddress().equalsIgnoreCase(communication.getAddress())
+                        && !TARGET_NAME.contentEquals(communication.getProductName())) {
+                    decision("Automatic: another communication device is selected");
+                    return;
+                }
+                if (audio.isBluetoothScoOn()) {
+                    decision("Automatic: existing SCO call left unchanged");
+                    return;
+                }
+            }
+            Object dual = vendor.dualInstance.get(null);
+            if (dual == null || !flag(vendor.dualNeeded, dual, classic) || flag(vendor.occupied, dual, classic)) {
+                decision("Automatic: LE connection not eligible or SCO/CIS busy");
+                return;
+            }
+            BluetoothDevice lead = findConnectedLead(le, classic);
+            if (lead == null) {
+                decision("Automatic: waiting for stream-ready Buds Pro 4 LE Audio");
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (automaticLastRequest != 0 && now - automaticLastRequest < 3000) return;
+            automaticLastRequest = now;
+            int group = (int) leGroup.invoke(le, lead);
+            boolean accepted = routingEnabled() && flag(setLeActive, adm, lead, false);
+            decision("Automatic: requested LE Audio for " + (call || ring ? "call" : "game")
+                    + ", group=" + group + ", accepted=" + accepted);
+            if (accepted) {
+                lastRequestedGroup = group;
+                currentHandler.postDelayed(() -> verifyActiveGroup(adm, currentHandler, le, group), VERIFY_DELAY_MS);
+            }
+        }
+
         private void reevaluate(Object adm, Handler currentHandler) {
             executed.incrementAndGet();
             try {
-                if (!routingEnabled()) {
+                if (!routingEnabled() && !automaticMode()) {
                     return;
                 }
                 if (handler.get(adm) != currentHandler) {
@@ -1938,6 +2153,10 @@ public final class EncoreModule extends XposedModule {
                     return;
                 }
                 AudioManager audio = (AudioManager) audioManager.get(adm);
+                if (automaticMode()) {
+                    reevaluateAutomatic(adm, currentHandler, adapterService, a2dp, le, audio);
+                    return;
+                }
                 if (audio != null && audio.getMode() == AudioManager.MODE_IN_CALL) {
                     routeCallToLe(adm, currentHandler, adapterService, le);
                     return;
@@ -2117,7 +2336,7 @@ public final class EncoreModule extends XposedModule {
          * most CALL_LE_WAIT_MS, after which HFP is activated so the call is not left without the earbuds.
          */
         boolean deferCallHfp(Object headset, BluetoothDevice device) {
-            if (device == null || !routingEnabled() || !TARGET_NAME.equals(device.getName())) {
+            if (device == null || !routingConfigured() || !TARGET_NAME.equals(device.getName())) {
                 return false;
             }
             try {
@@ -2127,7 +2346,12 @@ public final class EncoreModule extends XposedModule {
                     return false;
                 }
                 AudioManager audio = (AudioManager) audioManager.get(adm);
-                if (audio == null || audio.getMode() != AudioManager.MODE_IN_CALL) {
+                if (audio == null) return false;
+                int mode = audio.getMode();
+                if (automaticMode()) {
+                    if (!conversationMode(mode) || audio.isBluetoothScoOn()) return false;
+                    automaticAudioMode = mode;
+                } else if (mode != AudioManager.MODE_IN_CALL) {
                     return false;
                 }
                 synchronized (queueLock) {

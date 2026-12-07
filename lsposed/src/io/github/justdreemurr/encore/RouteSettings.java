@@ -4,6 +4,17 @@ final class RouteSettings {
     static final String FILE = "route";
     static final String ROUTE_ENABLED = "route_enabled";
     static final boolean DEFAULT_ROUTE_ENABLED = false;
+    static final String ROUTING_MODE = "routing_mode";
+    static final String ROUTING_CLASSIC = "classic";
+    static final String ROUTING_AUTO = "automatic";
+    static final String ROUTING_ALWAYS = "always_le";
+
+    static String routingMode(android.content.SharedPreferences prefs) {
+        if (prefs == null) return ROUTING_CLASSIC;
+        String mode = prefs.getString(ROUTING_MODE, null);
+        if (ROUTING_CLASSIC.equals(mode) || ROUTING_AUTO.equals(mode) || ROUTING_ALWAYS.equals(mode)) return mode;
+        return prefs.getBoolean(ROUTE_ENABLED, DEFAULT_ROUTE_ENABLED) ? ROUTING_ALWAYS : ROUTING_CLASSIC;
+    }
     static final String GAME_VND = "game_vnd";
     static final String LE_ONLY_THIRD_PARTY = "le_only_third_party";
     static final String RECONNECT_REQUEST = "reconnect_request";

@@ -46,7 +46,7 @@
     <string name="summary_route">Use LE Audio preferentially for Buds Pro 4</string>
     <string name="enable_game">Game_Vnd</string>
     <string name="summary_game">Experimental Qualcomm low-latency mode. May cause packet loss and unstable connections.</string>
-    <string name="summary_game_blocked">Enable Prefer LE Audio first</string>
+    <string name="summary_game_blocked">Available in Always LE Audio mode</string>
     <string name="enable_le_only">Third-party LE Audio earbuds</string>
     <string name="summary_le_only">Experimental: newly paired third-party LE Audio earbuds use LC3 only, without classic Bluetooth. Existing devices must be paired again.</string>
     <string name="saved_repair">Saved. Pair the earbuds again to apply.</string>
@@ -61,7 +61,7 @@
     <string name="reconnect_failed">Reconnection failed. Try again.</string>
     <string name="reconnect_no_response">Bluetooth process did not respond. Restart the scope first.</string>
     <string name="reconnect_unavailable">Enable Encore in LSPosed and select the Bluetooth scope first</string>
-    <string name="summary_game_remembered">Restored when Prefer LE Audio is enabled again</string>
+    <string name="summary_game_remembered">Restored when Always LE Audio is enabled again</string>
     <string name="enhance_entry_title">LE Audio Native Filter extras</string>
     <string name="enhance_entry_summary">\@Flyfish233 · Media / Game scenarios</string>
 
@@ -241,4 +241,9 @@
     <string name="palette_sakura">Sakura pink</string>
     <string name="palette_graphite">Graphite gray</string>
     <string name="version_label">Encore %1$s · LSPosed API 102</string>
+    <string name="routing_mode_title">Audio routing mode</string>
+    <string name="routing_classic">Classic Bluetooth</string>
+    <string name="routing_auto">Automatic (experimental)</string>
+    <string name="routing_always">Always LE Audio</string>
+    <string name="routing_mode_summary">Classic uses the system route. Automatic requests LE Audio for detected calls and games, otherwise classic audio. Always prefers LE Audio. Reconnect after changing the mode.</string>
 </resources>
