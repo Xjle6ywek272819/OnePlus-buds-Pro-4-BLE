@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class EncoreModule extends XposedModule {
     private static final String TAG = "Encore";
-    private static final String VERSION = "0.8.1";
+    private static final String VERSION = "0.8.1-op1";
     private static final int EVENT_LIMIT = RouteSettings.DEBUG_BUILD ? 400 : 80;
     private static final long FALLBACK_WINDOW_MS = 10000;
     private static final String BLUETOOTH_PACKAGE = RouteSettings.BLUETOOTH_PACKAGE;

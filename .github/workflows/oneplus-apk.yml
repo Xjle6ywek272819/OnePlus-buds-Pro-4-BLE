@@ -1,0 +1,47 @@
+name: Build OnePlus test APK
+on:
+  push:
+    branches: [oneplus-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0'
+      - name: Download libxposed 102 dependencies
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/libxposed"
+          for name in api service interface; do
+            curl --fail --location --retry 3 "https://repo.maven.apache.org/maven2/io/github/libxposed/$name/102.0.0/$name-102.0.0.aar" -o "$RUNNER_TEMP/libxposed/$name.aar"
+            unzip -tq "$RUNNER_TEMP/libxposed/$name.aar"
+          done
+          echo "LIBXPOSED_AAR=$RUNNER_TEMP/libxposed/api.aar" >> "$GITHUB_ENV"
+          echo "LIBXPOSED_SERVICE_AAR=$RUNNER_TEMP/libxposed/service.aar" >> "$GITHUB_ENV"
+          echo "LIBXPOSED_INTERFACE_AAR=$RUNNER_TEMP/libxposed/interface.aar" >> "$GITHUB_ENV"
+      - name: Restore test signing key
+        uses: actions/cache@v4
+        with:
+          path: dist/x4-le-route-debug.p12
+          key: oneplus-test-signing-v1
+      - name: Build and verify APK
+        run: |
+          sh lsposed/build.sh
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose dist/encore.apk
+          cp dist/encore.apk dist/Encore-OnePlus-0.8.1-op1.apk
+          sha256sum dist/Encore-OnePlus-0.8.1-op1.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Encore-OnePlus-test
+          path: dist/Encore-OnePlus-0.8.1-op1.apk
+          if-no-files-found: error
