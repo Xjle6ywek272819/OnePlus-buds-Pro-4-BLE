@@ -1,0 +1,5 @@
+# Encore OnePlus experimental port
+
+Based on JustDreemurr/enco-x4-lc3-manager v0.8.1 (7444fe2). Targets the exact Bluetooth remote name `OnePlus Buds Pro 4`; does not spoof capabilities or change vendor hook logic. Diagnostics recognizes the OnePlus name. Routing defaults to off for a fresh installation. Game_Vnd and third-party LE-only pairing remain off by default. The older root ZIP module is not adapted; do not install it for this test.
+
+The APK retains the upstream package ID and uses a different signing key: disable/uninstall the original Encore before installing the test APK. Re-enable the new module in LSPosed, scope `com.android.bluetooth`, restart only the Bluetooth scope (not the whole phone if using temporary root). End calls before restarting Bluetooth. Check prerequisites, enable routing, reconnect, play music and inspect active LE Audio/LC3. If anything fails, turn routing off, disable the module and restart Bluetooth. Do not enable Game_Vnd or LE-only pairing until normal LC3 works. Export logs privately; never publish them without checking for personal data. Not tested on hardware.

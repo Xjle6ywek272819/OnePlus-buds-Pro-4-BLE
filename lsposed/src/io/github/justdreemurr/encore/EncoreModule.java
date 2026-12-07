@@ -47,7 +47,7 @@ public final class EncoreModule extends XposedModule {
     private static final int EVENT_LIMIT = RouteSettings.DEBUG_BUILD ? 400 : 80;
     private static final long FALLBACK_WINDOW_MS = 10000;
     private static final String BLUETOOTH_PACKAGE = RouteSettings.BLUETOOTH_PACKAGE;
-    private static final String TARGET_NAME = "OPPO Enco X4";
+    private static final String TARGET_NAME = "OnePlus Buds Pro 4";
     private static final String LOW_LATENCY_STATE_MACHINE =
             "com.oplus.bluetooth.feature.lowlatency.BluetoothLowLatencyStateMachine";
     private static final String WEAR_CHECK = "com.oplus.bluetooth.feature.wearcheck.OplusBluetoothWearCheck";

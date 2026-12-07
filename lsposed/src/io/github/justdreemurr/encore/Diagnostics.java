@@ -165,7 +165,7 @@ final class Diagnostics {
         Snapshot live = liveLines == null ? null : LinkMonitor.parse(liveLines, new HashMap<>());
         Requirements requirements = live == null ? Requirements.UNKNOWN : live.requirements();
         checks.addAll(Prerequisites.evaluate(context, requirements));
-        boolean x4 = live != null && live.device() != null && live.device().contains("Enco X4");
+        boolean x4 = live != null && live.device() != null && live.device().contains("OnePlus Buds Pro 4");
         checks.add(x4Check(x4 ? live : null));
         checks.add(routeCheck(environment, encore, x4 && live.route() == Route.A2DP));
 

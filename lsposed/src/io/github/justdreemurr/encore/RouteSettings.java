@@ -3,7 +3,7 @@ package io.github.justdreemurr.encore;
 final class RouteSettings {
     static final String FILE = "route";
     static final String ROUTE_ENABLED = "route_enabled";
-    static final boolean DEFAULT_ROUTE_ENABLED = true;
+    static final boolean DEFAULT_ROUTE_ENABLED = false;
     static final String GAME_VND = "game_vnd";
     static final String LE_ONLY_THIRD_PARTY = "le_only_third_party";
     static final String RECONNECT_REQUEST = "reconnect_request";
