@@ -17,6 +17,10 @@ import android.os.ParcelUuid;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.telecom.Call;
+import android.telecom.CallAudioState;
+import android.telecom.InCallService;
+import android.telecom.TelecomManager;
 import android.util.Log;
 
 import io.github.libxposed.api.XposedModule;
@@ -45,7 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class EncoreModule extends XposedModule {
     private static final String TAG = "Encore";
-    private static final String VERSION = "0.8.1-op3";
+    private static final String VERSION = "0.8.1-op4";
     private static final int EVENT_LIMIT = RouteSettings.DEBUG_BUILD ? 400 : 80;
     private static final long FALLBACK_WINDOW_MS = 10000;
     private static final String BLUETOOTH_PACKAGE = RouteSettings.BLUETOOTH_PACKAGE;
@@ -433,6 +437,11 @@ public final class EncoreModule extends XposedModule {
         private Context automaticObserverContext;
         private ContentObserver automaticGameObserver;
         private volatile int automaticAudioMode = AudioManager.MODE_NORMAL;
+        private final Handler phoneRepairHandler = Handler.createAsync(Looper.getMainLooper());
+        private final AtomicBoolean phoneRepairQueued = new AtomicBoolean();
+        // Main looper only: one attempt for each call.
+        private Call phoneRepairAttempted;
+        private volatile String phoneRepairDecision = "No automatic telephone handover";
         private volatile boolean automaticGame;
         private long automaticLastRequest;
         private long automaticLastReturn;
@@ -572,6 +581,7 @@ public final class EncoreModule extends XposedModule {
                     + "\n  Encore earbud WALT: " + gameVndRemoteDecision
                     + "\n  Encore Game_Vnd codec: " + gameCodecDecision
                     + "\n  Encore verification: " + lastVerification
+                    + "\n  Encore phone route refresh: " + phoneRepairDecision
                     + "\n  Encore scene: " + sceneDecision
                     + "\n  Encore wear: " + wearDecision
                     + "\n  Encore whitelist: " + whitelistDecision
@@ -716,8 +726,13 @@ public final class EncoreModule extends XposedModule {
         }
 
         void onLeActiveChanged(BluetoothDevice device) {
-            x4LeActive = device != null && TARGET_NAME.equals(device.getName());
+            boolean newlyActive = !x4LeActive && isX4(device);
+            x4LeActive = isX4(device);
             applySceneLock();
+            if (newlyActive && automaticMode()) {
+                Object adm = modeWatchAdm;
+                if (adm != null) queuePhoneRouteRefresh(adm, device);
+            }
         }
 
         /** Debug builds: marks X4 leaving LE Audio and a following switch to A2DP as a fallback. */
@@ -2131,6 +2146,7 @@ public final class EncoreModule extends XposedModule {
                     + ", group=" + group + ", accepted=" + accepted);
             if (accepted) {
                 lastRequestedGroup = group;
+                if (mode == AudioManager.MODE_IN_CALL) queuePhoneRouteRefresh(adm, lead);
                 currentHandler.postDelayed(() -> verifyActiveGroup(adm, currentHandler, le, group), VERIFY_DELAY_MS);
             }
         }
@@ -2326,6 +2342,7 @@ public final class EncoreModule extends XposedModule {
             if (accepted && deferredHfp.compareAndSet(held, null)) {
                 AudioManager audio = (AudioManager) audioManager.get(adm);
                 currentHandler.postDelayed(() -> reportCallRoute(audio), CALL_ROUTE_VERIFY_MS);
+                if (automaticMode()) queuePhoneRouteRefresh(adm, lead);
             }
         }
 
@@ -2454,7 +2471,144 @@ public final class EncoreModule extends XposedModule {
             }
         }
 
-        /** Diagnostic: where the call actually plays after it was routed to LE Audio. */
+        // ColorOS can report BLE as selected even when the real call patch remains on the
+        // earpiece. Reproduce the verified manual workaround through the existing
+        // Bluetooth InCallService, so Telecom remains the audio mode and route owner.
+        private void phoneRepairLog(String message) {
+            phoneRepairDecision = message;
+            report(Log.INFO, "Automatic phone: " + message);
+        }
+
+        private void queuePhoneRouteRefresh(Object adm, BluetoothDevice lead) {
+            try {
+                AudioManager audio = (AudioManager) audioManager.get(adm);
+                if (!automaticMode() || audio == null || audio.getMode() != AudioManager.MODE_IN_CALL
+                        || !isX4(lead) || !phoneRepairQueued.compareAndSet(false, true)) return;
+                phoneRepairLog("Queued Telecom refresh after LE activation");
+                if (!phoneRepairHandler.postDelayed(() -> {
+                    phoneRepairQueued.set(false);
+                    refreshPhoneRoute(adm, audio, lead, SystemClock.elapsedRealtime() + 2000);
+                }, 1800)) phoneRepairQueued.set(false);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                phoneRepairLog("Could not queue refresh: " + error.getClass().getSimpleName());
+            }
+        }
+
+        private InCallService phoneInCallService(Object adm) throws ReflectiveOperationException {
+            Class<?> type = load(adm.getClass().getClassLoader(),
+                    "com.android.bluetooth.telephony.BluetoothInCallService");
+            Object instance = method(type, "getInstance").invoke(null);
+            return instance instanceof InCallService service ? service : null;
+        }
+
+        private Call ordinaryPhoneCall(InCallService service) {
+            if (service == null || service.getCalls().size() != 1) return null;
+            Call call = service.getCalls().get(0);
+            Call.Details details = call.getDetails();
+            if (details == null || details.getAccountHandle() == null
+                    || !"com.android.phone".equals(details.getAccountHandle().getComponentName().getPackageName())) return null;
+            int state = call.getState();
+            return state == Call.STATE_DIALING || state == Call.STATE_ACTIVE
+                    || state == Call.STATE_CONNECTING ? call : null;
+        }
+
+        private boolean selectedBuds(CallAudioState state, BluetoothDevice lead) {
+            if (state == null || state.getRoute() != CallAudioState.ROUTE_BLUETOOTH) return false;
+            BluetoothDevice selected = state.getActiveBluetoothDevice();
+            return selected != null && (selected.equals(lead) || isX4(selected));
+        }
+
+        private boolean ordinaryCallSafe(Object adm, AudioManager audio) throws ReflectiveOperationException {
+            if (!automaticMode() || modeWatchAdm != adm || audio.getMode() != AudioManager.MODE_IN_CALL) return false;
+            Context context = (Context) adapter.get(adm);
+            TelecomManager telecom = context == null ? null : context.getSystemService(TelecomManager.class);
+            // Do not attempt refresh if the emergency check is unavailable or true.
+            if (telecom == null || flag(method(TelecomManager.class, "isInEmergencyCall"), telecom)) return false;
+            Object extension = admExtension.get(adm);
+            return extension != null && !vendorBindings(extension).wiredOutput.getBoolean(extension)
+                    && !flag(broadcasting, adm) && ((Set<?>) hearingAids.invoke(adm)).isEmpty();
+        }
+
+        private boolean bleEndpoint(AudioDeviceInfo device, BluetoothDevice lead) {
+            return device.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    && (lead.getAddress().equalsIgnoreCase(device.getAddress())
+                        || TARGET_NAME.contentEquals(device.getProductName()));
+        }
+
+        private void refreshPhoneRoute(Object adm, AudioManager audio, BluetoothDevice lead, long deadline) {
+            try {
+                if (!ordinaryCallSafe(adm, audio)) return;
+                InCallService service = phoneInCallService(adm);
+                Call call = ordinaryPhoneCall(service);
+                if (call != null && call == phoneRepairAttempted) return;
+                CallAudioState state = service == null ? null : service.getCallAudioState();
+                if (state != null && !selectedBuds(state, lead)) {
+                    phoneRepairLog("Skipped: Telecom has not selected Buds Pro 4 (route=" + state.getRoute() + ")");
+                    return;
+                }
+                boolean output = false;
+                boolean input = false;
+                for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices())
+                    if (bleEndpoint(device, lead)) output = true;
+                for (AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_INPUTS))
+                    if (bleEndpoint(device, lead)) input = true;
+                if (call == null || state == null || !x4LeActive || !lead.equals(leActive.invoke(adm))
+                        || audio.isBluetoothScoOn() || !output || !input) {
+                    if (SystemClock.elapsedRealtime() < deadline)
+                        phoneRepairHandler.postDelayed(() -> refreshPhoneRoute(adm, audio, lead, deadline), 250);
+                    else phoneRepairLog("Skipped: call/LE input/output/SCO state not ready");
+                    return;
+                }
+                if ((state.getSupportedRouteMask() & CallAudioState.ROUTE_EARPIECE) == 0) {
+                    phoneRepairLog("Skipped: earpiece route unavailable");
+                    return;
+                }
+                BluetoothDevice selected = state.getActiveBluetoothDevice();
+                phoneRepairAttempted = call;
+                phoneRepairLog("Refreshing selected Buds Pro 4 via Telecom earpiece -> Bluetooth");
+                service.setAudioRoute(CallAudioState.ROUTE_EARPIECE);
+                phoneRepairHandler.postDelayed(() -> finishPhoneRouteRefresh(adm, audio, lead, service, call,
+                        selected, SystemClock.elapsedRealtime() + 1600), 150);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                phoneRepairLog("Refresh unavailable: " + error.getClass().getSimpleName() + ": " + error.getMessage());
+            }
+        }
+
+        private void finishPhoneRouteRefresh(Object adm, AudioManager audio, BluetoothDevice lead,
+                InCallService service, Call call, BluetoothDevice selected, long deadline) {
+            try {
+                if (!ordinaryCallSafe(adm, audio) || ordinaryPhoneCall(service) != call) return;
+                CallAudioState state = service.getCallAudioState();
+                if (state == null) return;
+                if (state.getRoute() == CallAudioState.ROUTE_EARPIECE) {
+                    if ((state.getSupportedRouteMask() & CallAudioState.ROUTE_BLUETOOTH) == 0) {
+                        phoneRepairLog("Bluetooth route disappeared; left Telecom fallback intact");
+                        return;
+                    }
+                    service.requestBluetoothAudio(selected);
+                    phoneRepairLog("Telecom Bluetooth request sent");
+                    phoneRepairHandler.postDelayed(() -> {
+                        if (automaticMode() && audio.getMode() == AudioManager.MODE_IN_CALL
+                                && ordinaryPhoneCall(service) == call) {
+                            CallAudioState result = service.getCallAudioState();
+                            phoneRepairLog("Refresh result: Telecom route="
+                                    + (result == null ? "unknown" : result.getRoute())
+                                    + ", selected Buds=" + selectedBuds(result, lead));
+                            reportCallRoute(audio);
+                        }
+                    }, 1800);
+                    return;
+                }
+                if (selectedBuds(state, lead) && SystemClock.elapsedRealtime() < deadline)
+                    phoneRepairHandler.postDelayed(() -> finishPhoneRouteRefresh(adm, audio, lead, service, call,
+                            selected, deadline), 150);
+                else phoneRepairLog("Stopped: earpiece transition not confirmed or route changed");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                phoneRepairLog("Could not complete Telecom refresh: " + error.getClass().getSimpleName());
+            }
+        }
+
+        /** Diagnostic: communication device reported by Android; not a measurement of actual sound. */
         private void reportCallRoute(AudioManager audio) {
             AudioDeviceInfo device = audio.getCommunicationDevice();
             report(Log.INFO, "Call communication device after LE Audio routing: "
